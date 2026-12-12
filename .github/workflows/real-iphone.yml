@@ -1,0 +1,96 @@
+# Runs your UI tests on a real, physical iPhone in Google's Firebase Test Lab.
+# You start it by hand (Actions tab > Real iPhone > Run workflow), because the
+# free plan allows only a few physical-device runs per day.
+name: Real iPhone
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Device, like model=iphone15pro,version=18.0 (blank = Test Lab's default). The run log lists the models."
+        required: false
+        default: ""
+      timeout:
+        description: "Max test time on the phone, like 5m"
+        required: false
+        default: "5m"
+
+permissions:
+  contents: read
+
+jobs:
+  real-iphone:
+    name: Test on a real iPhone (Firebase Test Lab)
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      GCP_SA_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      GCP_PROJECT: ${{ secrets.FIREBASE_PROJECT_ID }}
+    steps:
+      - name: Check the Firebase secrets are set
+        run: |
+          if [ -z "$GCP_SA_KEY" ] || [ -z "$GCP_PROJECT" ]; then
+            echo "::error::Add the secrets FIREBASE_SERVICE_ACCOUNT_JSON and FIREBASE_PROJECT_ID first (GUIDE.md, part 4)."
+            exit 1
+          fi
+
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Build the app and tests for real iPhones
+        run: bash ci/ios.sh device-zip
+
+      - name: Sign in to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+
+      - name: Install the gcloud tool
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Run the tests on a real iPhone
+        env:
+          DEVICE: ${{ inputs.device }}
+          TEST_TIMEOUT: ${{ inputs.timeout }}
+        run: |
+          set -uo pipefail
+          gcloud config set project "$GCP_PROJECT"
+          echo "iPhone models Test Lab offers right now:"
+          gcloud firebase test ios models list || true
+
+          results_dir="github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          args=(firebase test ios run --test out/ios-tests.zip --timeout "$TEST_TIMEOUT" --results-dir "$results_dir")
+          if [ -n "$DEVICE" ]; then args+=(--device "$DEVICE"); fi
+
+          gcloud "${args[@]}" 2>&1 | tee out/firebase.log
+          rc=${PIPESTATUS[0]}
+
+          bucket="$(grep -oE 'storage/browser/[A-Za-z0-9._-]+' out/firebase.log | head -n 1 | sed 's#storage/browser/##')"
+          if [ -n "$bucket" ]; then
+            mkdir -p out/firebase-results
+            gcloud storage cp -r "gs://$bucket/$results_dir" out/firebase-results/ \
+              || echo "Couldn't download the raw results. The Firebase console link in the log above has them."
+          fi
+
+          {
+            echo "## Real iPhone run"
+            case "$rc" in
+              0) echo "- Result: **passed** on a physical iPhone" ;;
+              10) echo "- Result: **a test failed** (see firebase.log and the video in firebase-results)" ;;
+              *) echo "- Result: Test Lab couldn't run it (code $rc). Read firebase.log; GUIDE.md part 7 lists the usual causes." ;;
+            esac
+            echo "- Download **real-iphone-results** below for the log, video and test output."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Save results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: real-iphone-results
+          path: |
+            out/firebase.log
+            out/firebase-results/
+            out/device-build.log
+          if-no-files-found: warn
+          retention-days: 14
