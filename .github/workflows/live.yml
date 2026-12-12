@@ -1,0 +1,58 @@
+# Turns on an iPhone simulator with the app open, on a free cloud Mac, and
+# gives you a web link to see and tap it from Windows or Android.
+# Start it by hand: Actions > Live iPhone > Run workflow. Read GUIDE.md, part 9.
+name: Live iPhone
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How many minutes to keep it on (1 to 330)"
+        required: false
+        default: "60"
+
+concurrency:
+  group: live-iphone
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Live iPhone in your browser
+    runs-on: macos-26
+    # GitHub stops any job on its own Macs after 6 hours.
+    timeout-minutes: 360
+    steps:
+      - name: Check that the password secret is set
+        env:
+          LIVE_PASSWORD: ${{ secrets.LIVE_PASSWORD }}
+        run: |
+          if [ -z "${LIVE_PASSWORD}" ]; then
+            echo "::error::The LIVE_PASSWORD secret is not set. Add it under Settings > Secrets and variables > Actions, then run this again. GUIDE.md part 9 shows how."
+            exit 1
+          fi
+          if [ "${#LIVE_PASSWORD}" -lt 10 ]; then
+            echo "::error::The LIVE_PASSWORD secret is shorter than 10 characters. Save a longer one and run this again."
+            exit 1
+          fi
+          echo "The password secret is set."
+
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Install the tap tool and the web link tool
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install cameroncooke/axe/axe cloudflared
+
+      - name: Build the app and turn on the iPhone simulator
+        run: bash ci/ios.sh live
+
+      - name: Live iPhone (open the link in the summary, cancel the run to stop)
+        env:
+          LIVE_PASSWORD: ${{ secrets.LIVE_PASSWORD }}
+          MINUTES: ${{ inputs.minutes }}
+        run: bash ci/live.sh
