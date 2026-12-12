@@ -1,0 +1,79 @@
+# Builds the app on a free cloud Mac, runs the UI test on the iOS Simulator,
+# records a video, takes screenshots, and (if you added an Appetize key)
+# uploads the app so you can tap it in a browser on Windows or Android.
+name: iOS simulator
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    name: Build and test on the iOS Simulator
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      APPETIZE_API_TOKEN: ${{ secrets.APPETIZE_API_TOKEN }}
+      APPETIZE_PUBLIC_KEY: ${{ secrets.APPETIZE_PUBLIC_KEY }}
+      REPO_IS_PRIVATE: ${{ github.event.repository.private }}
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Build, run UI tests, record video and screenshots
+        run: bash ci/ios.sh simulator
+
+      - name: Save results (video, screenshots, logs, app)
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios-results
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Send the app to Appetize so you can tap it in a browser
+        if: always() && env.APPETIZE_API_TOKEN != ''
+        run: |
+          set -uo pipefail
+          if [ ! -f out/app-simulator.zip ]; then
+            echo "No app was built, so nothing to upload."
+            exit 0
+          fi
+          if [ -n "$APPETIZE_PUBLIC_KEY" ]; then
+            url="https://api.appetize.io/v1/apps/$APPETIZE_PUBLIC_KEY"
+          else
+            url="https://api.appetize.io/v1/apps"
+          fi
+          if ! resp="$(curl -sS --fail-with-body -X POST "$url" \
+                -H "X-API-KEY: $APPETIZE_API_TOKEN" \
+                -F "file=@out/app-simulator.zip" \
+                -F "platform=ios")"; then
+            echo "Appetize upload failed:"
+            echo "$resp"
+            exit 1
+          fi
+          key="$(printf '%s' "$resp" | python3 -c 'import json,sys; print(json.load(sys.stdin)["publicKey"])')"
+          echo "::add-mask::$key"
+          {
+            echo "## Tap your app in a browser"
+            if [ "$REPO_IS_PRIVATE" = "true" ]; then
+              echo "Open https://appetize.io/app/$key on Windows or Android."
+            else
+              echo "Your repo is public, so the link isn't printed here."
+              echo "Sign in at appetize.io and open your app from the Apps page."
+            fi
+            if [ -z "$APPETIZE_PUBLIC_KEY" ]; then
+              echo ""
+              echo "Tip: copy the app's public key from Appetize into a secret named"
+              echo "APPETIZE_PUBLIC_KEY, so each run updates the same app instead of adding a new one."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
