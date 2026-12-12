@@ -5,6 +5,8 @@
 #                               take screenshots, zip the simulator app (for Appetize)
 #   bash ci/ios.sh device-zip   build the app + tests for real iPhones and package them
 #                               the way Firebase Test Lab wants (out/ios-tests.zip)
+#   bash ci/ios.sh live         build the app, boot a simulator, install and open the app,
+#                               and write build/live.env for ci/live.sh (Live iPhone run)
 #
 # Everything it produces goes into ./out
 set -euo pipefail
@@ -228,8 +230,42 @@ device_zip() {
   ls -lh "$OUT/ios-tests.zip"
 }
 
+live() {
+  prepare
+
+  log "Picking a simulator"
+  UDID="$(pick_simulator)" || die "No iPhone simulator found. Set SIM_DEVICE to a name from: xcrun simctl list devices available"
+  DD="$ROOT/build/sim"
+
+  log "Building the app for the simulator"
+  set +e
+  xcodebuild "${CONTAINER[@]}" -scheme "$SCHEME" -configuration Debug \
+    -destination "id=$UDID" -derivedDataPath "$DD" \
+    CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$OUT/build.log" | grep -E 'error:|BUILD (SUCCEEDED|FAILED)|\*\* '
+  local rc=${PIPESTATUS[0]}
+  set -e
+  [ "$rc" -eq 0 ] || die "Build failed. The errors are printed above."
+
+  log "Booting the simulator"
+  xcrun simctl boot "$UDID" 2>/dev/null || true
+  xcrun simctl bootstatus "$UDID" -b
+
+  APP="$(find_app "$DD/Build/Products/Debug-iphonesimulator")"
+  [ -n "$APP" ] || die "Built app not found in $DD/Build/Products/Debug-iphonesimulator"
+  BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+
+  log "Installing and opening the app"
+  xcrun simctl install "$UDID" "$APP"
+  xcrun simctl launch "$UDID" "$BUNDLE_ID"
+
+  mkdir -p "$ROOT/build"
+  printf 'UDID=%s\nBUNDLE_ID=%s\n' "$UDID" "$BUNDLE_ID" > "$ROOT/build/live.env"
+  echo "Simulator ready: $(xcrun simctl list devices | grep "$UDID" | sed 's/^ *//')"
+}
+
 case "${1:-}" in
   simulator) simulator ;;
   device-zip) device_zip ;;
-  *) echo "Usage: bash ci/ios.sh simulator|device-zip" >&2; exit 2 ;;
+  live) live ;;
+  *) echo "Usage: bash ci/ios.sh simulator|device-zip|live" >&2; exit 2 ;;
 esac
