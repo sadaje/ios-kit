@@ -58,13 +58,17 @@ echo "==> Starting the live server"
 # removed from this script's environment.
 python3 ci/live_server.py >"$LOGS/server.txt" 2>&1 &
 SERVER_PID=$!
-unset LIVE_PASSWORD
 for _ in $(seq 1 30); do
   curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break
   kill -0 "$SERVER_PID" 2>/dev/null || { cat "$LOGS/server.txt"; echo "::error::The live server stopped."; exit 1; }
   sleep 1
 done
 curl -fsS http://127.0.0.1:8080/healthz >/dev/null || { cat "$LOGS/server.txt"; echo "::error::The live server did not start."; exit 1; }
+
+echo "==> Self-test: sign in, see the screen, tap the sample app's button"
+python3 ci/live_selftest.py || echo "The self-test found a problem (see above). The session still starts."
+unset LIVE_PASSWORD
+sed -n '1,20p' "$LOGS/server.txt"
 
 start_tunnel() {
   : > "$LOGS/tunnel.txt"
@@ -97,6 +101,18 @@ summary "Enter the password you saved as the LIVE_PASSWORD secret. The link may 
 summary "It stays on for $minutes minutes, until $(date -u -r "$END" '+%H:%M UTC' 2>/dev/null || date -u -d "@$END" '+%H:%M UTC')."
 summary "To stop it sooner, press **Cancel workflow** on this run."
 echo "::notice title=Live iPhone link::$URL"
+
+echo "==> Checking that the link answers from the internet"
+LINK_OK=""
+for _ in $(seq 1 18); do
+  if curl -fsS --max-time 10 "$URL/healthz" >/dev/null 2>&1; then LINK_OK=1; break; fi
+  sleep 5
+done
+if [ -n "$LINK_OK" ]; then
+  echo "The link answers from the internet."
+else
+  echo "::warning::The link did not answer within 90 seconds. It may still start working; if not, cancel and run again."
+fi
 
 LAST_NOTE=$(date +%s)
 while [ "$(date +%s)" -lt "$END" ]; do
