@@ -53,6 +53,21 @@ else
   head -n 20 "$LOGS/axe-check.txt" || true
 fi
 
+echo "==> Waiting for the iPhone screen"
+SHOT_OK=""
+for _ in $(seq 1 24); do  # up to about 2 minutes
+  if xcrun simctl io "$UDID" screenshot --type=jpeg "$LOGS/first-screen.jpg" >/dev/null 2>"$LOGS/first-screen.txt"; then
+    SHOT_OK=1; break
+  fi
+  sleep 5
+done
+if [ -n "$SHOT_OK" ]; then
+  echo "The iPhone screen can be read."
+else
+  echo "::warning::The iPhone screen could not be read after 2 minutes, so the picture may stay blank. Details:"
+  tail -n 5 "$LOGS/first-screen.txt" || true
+fi
+
 echo "==> Starting the live server"
 # The password goes to the server through its environment only, then is
 # removed from this script's environment.
@@ -70,7 +85,8 @@ python3 ci/live_selftest.py || echo "The self-test found a problem (see above). 
 unset LIVE_PASSWORD
 sed -n '1,20p' "$LOGS/server.txt"
 
-start_tunnel() {
+PROVIDER=""
+start_cloudflare() {
   : > "$LOGS/tunnel.txt"
   cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8080 >"$LOGS/tunnel.txt" 2>&1 &
   TUNNEL_PID=$!
@@ -81,16 +97,63 @@ start_tunnel() {
     kill -0 "$TUNNEL_PID" 2>/dev/null || break
     sleep 1
   done
+  if [ -n "$URL" ]; then PROVIDER=cloudflare; return 0; fi
+  kill "$TUNNEL_PID" 2>/dev/null || true
+  if grep -q '429' "$LOGS/tunnel.txt"; then
+    echo "Cloudflare is busy (too many requests)."
+  else
+    echo "Cloudflare did not give a link:"; tail -n 3 "$LOGS/tunnel.txt" || true
+  fi
+  return 1
+}
+
+# Second free link service, used when Cloudflare refuses. No account needed.
+lhr_url() {
+  grep -Eo 'https://[a-z0-9-]+\.lhr\.life' "$LOGS/tunnel.txt" | tail -n 1 || true
+}
+start_lhr() {
+  : > "$LOGS/tunnel.txt"
+  ssh -T -n -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile="$LOGS/known_hosts" -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
+    -R 80:127.0.0.1:8080 nokey@localhost.run >"$LOGS/tunnel.txt" 2>&1 &
+  TUNNEL_PID=$!
+  URL=""
+  for _ in $(seq 1 45); do
+    URL="$(lhr_url)"
+    [ -n "$URL" ] && break
+    kill -0 "$TUNNEL_PID" 2>/dev/null || break
+    sleep 1
+  done
+  if [ -n "$URL" ]; then PROVIDER=lhr; return 0; fi
+  kill "$TUNNEL_PID" 2>/dev/null || true
+  echo "The second link service did not give a link either."
+  return 1
+}
+
+# Tries for about 10 minutes before giving up.
+open_link() {
+  local round wait
+  for round in 1 2 3 4 5 6; do
+    start_cloudflare && return 0
+    if [ "$round" -ge 2 ]; then
+      echo "Trying the second link service (localhost.run)."
+      start_lhr && return 0
+    fi
+    [ "$round" -lt 6 ] || break
+    wait=$(( round * 20 ))
+    [ "$wait" -le 90 ] || wait=90
+    echo "Trying again in $wait seconds (try $round of 6 failed)."
+    sleep "$wait"
+  done
+  return 1
 }
 
 echo "==> Opening the web link"
-start_tunnel
-if [ -z "$URL" ]; then
-  echo "First try failed; trying once more."
-  kill "$TUNNEL_PID" 2>/dev/null || true
-  start_tunnel
+if ! open_link; then
+  echo "::error::Could not open a web link after about 10 minutes. The free link services are busy; run this again later."
+  exit 1
 fi
-[ -n "$URL" ] || { tail -n 30 "$LOGS/tunnel.txt"; echo "::error::Could not open a web link."; exit 1; }
 
 END=$(( $(date +%s) + minutes * 60 ))
 summary "## Live iPhone is on"
@@ -123,14 +186,21 @@ while [ "$(date +%s)" -lt "$END" ]; do
   fi
   if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
     echo "The web link dropped; opening a new one."
-    start_tunnel
-    if [ -n "$URL" ]; then
+    if open_link; then
       summary ""
       summary "The link changed. New link: $URL"
       echo "::notice title=New Live iPhone link::$URL"
     else
       echo "::error::Could not open a new web link."
       exit 1
+    fi
+  elif [ "$PROVIDER" = lhr ]; then
+    NEW_URL="$(lhr_url)"
+    if [ -n "$NEW_URL" ] && [ "$NEW_URL" != "$URL" ]; then
+      URL="$NEW_URL"
+      summary ""
+      summary "The link changed. New link: $URL"
+      echo "::notice title=New Live iPhone link::$URL"
     fi
   fi
   if [ $(( $(date +%s) - LAST_NOTE )) -ge 600 ]; then
