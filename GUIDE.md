@@ -195,7 +195,7 @@ If the secret is missing or too short, the run stops at its first step and says 
 
 ### Open it
 
-1. Open the new run. After about 5 to 10 minutes (the app is built first), its **Summary** shows "Live iPhone is on" with a link ending in `trycloudflare.com`. The same link is in the log of the last step.
+1. Open the new run. After about 5 to 15 minutes (the app is built first), its **Summary** shows "Live iPhone is on" with a link ending in `trycloudflare.com` or `lhr.life`. The same link is in the log of the last step.
 2. Open the link in Chrome, enter your password and press **Open**. If it doesn't load yet, wait a minute and reload.
 3. **Tap:** click or touch the screen. **Swipe:** drag. **Type:** tap a text field on the iPhone, write in the box under it and press **Send**. **Home** goes to the home screen.
 
@@ -208,7 +208,7 @@ Open the run and press **Cancel workflow**. It also stops by itself after the mi
 ### Good to know
 
 - **The link is public, the iPhone isn't.** The link shows in the public log, but it only opens the password page. Nothing else works without the password.
-- **The link changes every session.** It comes from Cloudflare's free quick links, which need no account. Cloudflare says they're for testing and gives no uptime promise. If the link drops, the run opens a new one and adds it to the Summary.
+- **The link changes every session.** It comes from Cloudflare's free quick links, which need no account. Cloudflare says they're for testing and gives no uptime promise, and sometimes refuses with "too many requests". The run then keeps trying for about 10 minutes, and also tries a second free service, localhost.run, whose links end in `lhr.life`. If the link drops or changes, the run adds the new one to the Summary.
 - **GitHub could object.** GitHub's Actions are meant for building and testing software. A long live session on its free Macs is closer to using it as a remote computer, and GitHub could treat that as misuse and limit or flag the account. Keep sessions as short as you need and stop them when you're done.
 - **It checks itself first.** Before the link appears, the run signs in with your password, taps the sample app once and looks for the counter to change. "Self-test passed" in the log means it all works, and the sample app will show "Taps: 1" when you open it. With your own app, the tap check is skipped and only the sign-in and the picture are checked.
 - **One at a time.** A second Live iPhone run waits until the first one ends.
