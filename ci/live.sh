@@ -165,16 +165,41 @@ summary "It stays on for $minutes minutes, until $(date -u -r "$END" '+%H:%M UTC
 summary "To stop it sooner, press **Cancel workflow** on this run."
 echo "::notice title=Live iPhone link::$URL"
 
+# The Mac's own DNS can remember "no such name" from before the link existed,
+# so also look the name up through public DNS (1.1.1.1, then 8.8.8.8).
+link_answers() {
+  local host ip dns
+  curl -fsS --max-time 10 "$URL/healthz" >/dev/null 2>&1 && return 0
+  host="${URL#https://}"
+  for dns in 1.1.1.1 8.8.8.8; do
+    ip="$(dig +short +time=3 +tries=1 @"$dns" "$host" A 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -n 1 || true)"
+    [ -n "$ip" ] || continue
+    curl -fsS --max-time 10 --resolve "$host:443:$ip" "$URL/healthz" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
 echo "==> Checking that the link answers from the internet"
 LINK_OK=""
-for _ in $(seq 1 18); do
-  if curl -fsS --max-time 10 "$URL/healthz" >/dev/null 2>&1; then LINK_OK=1; break; fi
-  sleep 5
+for attempt in 1 2 3; do
+  for _ in $(seq 1 24); do  # about 2 minutes per link
+    if link_answers; then LINK_OK=1; break; fi
+    sleep 5
+  done
+  [ -n "$LINK_OK" ] && break
+  [ "$attempt" -lt 3 ] || break
+  echo "The link did not answer within 2 minutes, so the run is opening a new one."
+  kill "$TUNNEL_PID" 2>/dev/null || true
+  wait "$TUNNEL_PID" 2>/dev/null || true
+  open_link || break
+  summary ""
+  summary "The first link did not work. New link: $URL"
+  echo "::notice title=New Live iPhone link::$URL"
 done
 if [ -n "$LINK_OK" ]; then
   echo "The link answers from the internet."
 else
-  echo "::warning::The link did not answer within 90 seconds. It may still start working; if not, cancel and run again."
+  echo "::warning::The link did not answer from the internet. Try it anyway; if it doesn't open, cancel and run again."
 fi
 
 LAST_NOTE=$(date +%s)
