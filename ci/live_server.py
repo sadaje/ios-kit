@@ -109,11 +109,24 @@ def screen_points():
     return _screen["w"], _screen["h"]
 
 
+_shot_note = {"at": 0.0}
+
+
 def capture_frame(resize=True):
     with tempfile.TemporaryDirectory() as tmp:
         raw = os.path.join(tmp, "s.jpg")
-        code, _ = run(["xcrun", "simctl", "io", UDID, "screenshot", "--type=jpeg", raw])
+        args = ["xcrun", "simctl", "io", UDID, "screenshot", "--type=jpeg", raw]
+        try:
+            p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
+            code, err = p.returncode, p.stderr
+        except (OSError, subprocess.TimeoutExpired) as e:
+            code, err = 1, str(e).encode()
         if code != 0 or not os.path.exists(raw):
+            # Say why, at most every 30 seconds, so a broken screen is easy to spot.
+            if time.time() - _shot_note["at"] > 30:
+                _shot_note["at"] = time.time()
+                why = err.decode("utf-8", "replace").strip().splitlines()
+                print("Screen picture failed: %s" % (why[-1][:200] if why else "no reason given"), flush=True)
             return b""
         path = raw
         if resize:
@@ -295,7 +308,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with _frame_cond:
                 _frame["wanted"] = time.time()
                 _frame_cond.notify_all()
-                if not _frame["data"] or time.time() - _frame["at"] > 5:
+                if not _frame["data"]:
+                    # The first picture after the iPhone starts can be slow.
+                    _frame_cond.wait(timeout=30)
+                elif time.time() - _frame["at"] > 5:
                     _frame_cond.wait(timeout=8)
                 data = _frame["data"]
             if not data:
@@ -388,6 +404,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
+    _frame["wanted"] = time.time()  # take the first picture right away
     threading.Thread(target=frame_loop, daemon=True).start()
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
