@@ -67,7 +67,14 @@ def main():
     auth = {"Cookie": token}
     print("Self-test: signing in with the secret works.")
 
-    status, _, frame = request("GET", "/frame.jpg", headers=auth)
+    frame, status = b"", 0
+    for attempt in range(6):  # up to about 3 minutes for a slow simulator
+        status, _, frame = request("GET", "/frame.jpg", headers=auth)
+        if status == 200 and frame.startswith(b"\xff\xd8"):
+            break
+        if attempt == 0:
+            print("Self-test: no screen picture yet, waiting for the iPhone.")
+        time.sleep(5)
     if status != 200 or not frame.startswith(b"\xff\xd8"):
         print("::warning::Self-test: no picture of the screen (status %d)." % status)
         return 1
